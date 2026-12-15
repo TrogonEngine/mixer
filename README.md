@@ -6,7 +6,7 @@ Use `github.com/trogonengine/mixer` with the commands in `github.com/trogonengin
 
 For deterministic playback, pass `m.Render` to `null.Device.Start` and advance the device by an exact number of frames. See [the offline loop test](null/device_test.go).
 
-For native playback, use `mixer.Output` with `gogpu.New()` from the `gogpu` subpackage. Copy the version-specific replacements for GoGPU Audio and GoFFI from [go.mod](go.mod) into the application's main module. Go only applies replacements from the main module or workspace.
+For native playback, use `mixer.Output` with `gogpu.New()` from the `gogpu` subpackage.
 
 Run the suite without a sound device.
 
