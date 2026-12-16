@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.0-alpha.5 - 2026-12-16
+
+### Fixed
+
+- fix: keep the reverb's tables out of package variables ([#7](https://github.com/TrogonEngine/mixer/pull/7))
+
+[Full comparison](https://github.com/TrogonEngine/mixer/compare/v0.1.0-alpha.4...v0.1.0-alpha.5)
+
 ## v0.1.0-alpha.4 - 2026-12-16
 
 ### Breaking changes
