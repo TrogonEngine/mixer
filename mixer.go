@@ -21,11 +21,29 @@ type voice struct {
 	filter                     [2]float32
 	envelope                   float32
 	active, filtered, stopping bool
+
+	speed     float64 // phase steps per frame, relative to the clip's own rate
+	rate      int     // what a stream is asked for
+	swell     float64 // authored fade, on top of the envelope
+	swellStep float64
+	rank      float32 // level with the fade, for choosing voices
+	looped    bool
+
+	room, sendRoom  uint8 // where the send belongs, and where it still goes
+	send, sendLevel float32
+	wired           bool // send has its first level
 }
 type Mixer struct {
 	paths                 *[MaxVoices]spatialPath
 	scratch               mixScratch
 	queue                 [Capacity]a.Command
+	kits                  [Capacity]*kit
+	made                  made
+	strips                [a.Buses]strip
+	reverbs               [rooms]*reverb
+	speakers              [][2]uint8
+	mode                  string
+	rate                  atomic.Int64 // format.Rate, for the producer
 	read, write           atomic.Uint64
 	dropped, steals, gaps atomic.Uint64
 	mixed                 atomic.Int32
@@ -44,15 +62,26 @@ func New(f a.Format, limit int) *Mixer {
 	if f.Rate < 8000 || f.Rate > 384000 || f.Channels < 1 || f.Channels > 32 || limit < 1 || limit > MaxVoices {
 		panic("invalid mixer configuration")
 	}
-	m := &Mixer{format: f, limit: limit, duck: 1, alpha: float32(1 - math.Exp(-2*math.Pi*1000/float64(f.Rate))), fade: 1 / float32((f.Rate+199)/200)}
+	m := &Mixer{format: f, limit: limit, duck: 1}
+	m.alpha, m.fade = rateConstants(f.Rate)
 	for i := range m.gains {
 		m.gains[i] = 1
 	}
 	m.graph.update(0)
+	m.rate.Store(int64(f.Rate))
+	m.speakers = [][2]uint8{{0, 1}}
+	m.strips[a.Music].split = true // ducked on its own
 	return m
 }
 
-// Submit is single producer, nonblocking. Render is the only consumer.
+// rateConstants returns the 1 kHz occlusion filter and the 5 ms voice fade.
+func rateConstants(rate int) (alpha, fade float32) {
+	return float32(1 - math.Exp(-2*math.Pi*1000/float64(rate))), 1 / float32((rate+199)/200)
+}
+
+// Submit is single producer, nonblocking. Render is the only consumer. The
+// first delay or limiter in a slot and the first reverb of a room allocate
+// here, in the producer.
 func (m *Mixer) Submit(c a.Command) bool {
 	w := m.write.Load()
 	if w-m.read.Load() >= Capacity {
@@ -60,6 +89,7 @@ func (m *Mixer) Submit(c a.Command) bool {
 		return false
 	}
 	m.queue[w%Capacity] = c
+	m.kits[w%Capacity] = m.equip(&m.queue[w%Capacity])
 	m.write.Store(w + 1)
 	return true
 }
@@ -102,14 +132,18 @@ func valid(clip *a.Clip) bool {
 }
 func finiteSample(x float32) bool { return x >= -math.MaxFloat32 && x <= math.MaxFloat32 }
 
-func (m *Mixer) apply(c a.Command) {
+func (m *Mixer) apply(c *a.Command, k *kit) {
+	s := &c.Sound
 	if c.Kind == a.Play || c.Kind == a.Move || c.Kind == a.Listener {
-		s := c.Sound
 		p := s.Pose.Position
 		if !finiteSample(s.Pose.Yaw) || !finiteSample(p[0]) || !finiteSample(p[1]) || !finiteSample(p[2]) || !finiteSample(s.Gain) || !finiteSample(s.Near) || !finiteSample(s.Far) {
 			m.dropped.Add(1)
 			return
 		}
+	}
+	if c.Kind <= a.Move && (!finiteSample(s.FadeIn) || !finiteSample(s.FadeOut) || !finiteSample(s.Send) || !finiteSample(s.Speed) || s.Speed < 0) {
+		m.dropped.Add(1)
+		return
 	}
 	switch c.Kind {
 	case a.Pause:
@@ -134,14 +168,20 @@ func (m *Mixer) apply(c a.Command) {
 		}
 		m.graph.links[c.From][c.To], m.graph.links[c.To][c.From] = edge, edge
 		m.graph.update(m.listener.Room)
+		m.transmit()
 	case a.Listener:
 		if c.Sound.Pose.Room >= rooms {
 			return
 		}
 		if m.listener.Room != c.Sound.Pose.Room {
 			m.graph.update(c.Sound.Pose.Room)
+			m.transmit()
 		}
 		m.listener = c.Sound.Pose
+	case a.SetChain:
+		m.setChain(c, k)
+	case a.SetReverb:
+		m.setReverb(c, k)
 	case a.Stop, a.Play, a.Move:
 		var free *voice
 		var slot int
@@ -160,14 +200,15 @@ func (m *Mixer) apply(c a.Command) {
 				continue
 			}
 			if c.Kind == a.Stop {
-				v.stopping = true
-				v.active = false
+				m.stop(v, c.Sound.FadeOut)
 				return
 			}
 			if c.Kind == a.Move {
 				if c.Sound.Pose.Room < rooms {
 					v.Pose = c.Sound.Pose
 					v.Gain = c.Sound.Gain
+					v.Send = c.Sound.Send
+					v.setSpeed(c.Sound.Speed)
 				}
 				return
 			}
@@ -204,14 +245,21 @@ func (m *Mixer) apply(c a.Command) {
 			p.renderer.Reset()
 			p.tail = 0
 		}
-		*free = voice{id: c.ID, Sound: c.Sound}
+		*free = voice{id: c.ID, Sound: c.Sound, swell: 1}
+		free.setSpeed(c.Sound.Speed)
+		if in := c.Sound.FadeIn; in > 0 {
+			free.swell, free.swellStep = 0, m.fadeStep(in)
+		}
 	}
 }
 func (m *Mixer) spatial(v *voice, sin, cos float64) {
 	gain := max(0, v.Gain) * m.gains[v.Bus]
 	v.filtered = false
 	pan := float32(0)
+	v.room = m.listener.Room
+	sent := gain
 	if v.Spatial {
+		v.room = v.Pose.Room
 		p, q := v.Pose.Position, m.listener.Position
 		x, y, z := float64(p[0]-q[0]), float64(p[1]-q[1]), float64(p[2]-q[2])
 		dist := math.Sqrt(x*x + y*y + z*z)
@@ -223,6 +271,8 @@ func (m *Mixer) spatial(v *voice, sin, cos float64) {
 		if dist > 0 {
 			pan = float32((x*cos + z*sin) / dist)
 		}
+		// Doors act on the room's reverb as a whole, not on what enters it.
+		sent = gain
 		if n := m.graph.closed[v.Pose.Room]; n != 0 {
 			v.filtered = true
 			gain *= .25
@@ -231,12 +281,19 @@ func (m *Mixer) spatial(v *voice, sin, cos float64) {
 			}
 		}
 	}
+	v.sendLevel = 0
+	if v.Send > 0 && m.reverbs[v.room].live() {
+		v.sendLevel = min(16, sent*min(1, v.Send))
+	}
+	if !v.wired {
+		v.send, v.sendRoom, v.wired = v.sendLevel, v.room, true
+	}
 	v.level = gain
 	v.left = gain * min(1, 1-pan)
 	v.right = gain * min(1, 1+pan)
 }
 func better(x, y *voice) bool {
-	return x.Priority > y.Priority || x.Priority == y.Priority && x.level > y.level
+	return x.Priority > y.Priority || x.Priority == y.Priority && x.rank > y.rank
 }
 func (m *Mixer) selectVoices() {
 	sin, cos := math.Sincos(float64(m.listener.Yaw))
@@ -247,6 +304,11 @@ func (m *Mixer) selectVoices() {
 			continue
 		}
 		m.spatial(v, sin, cos)
+		v.rank = v.level * float32(v.swell)
+		v.rate = m.format.Rate
+		if v.speed != 1 {
+			v.rate = int(math.Round(float64(m.format.Rate) / v.speed))
+		}
 		if m.paths != nil && v.Spatial {
 			m.paths[i].aim(m.listener, v, sin, cos)
 		}
@@ -282,7 +344,7 @@ func (m *Mixer) selectVoices() {
 		if m.eager {
 			margin = 1
 		}
-		if !m.eager && m.frames < m.nextSteal || best.Priority < worst.Priority || best.Priority == worst.Priority && best.level <= worst.level*margin {
+		if !m.eager && m.frames < m.nextSteal || best.Priority < worst.Priority || best.Priority == worst.Priority && best.rank <= worst.rank*margin {
 			m.mixed.Store(int32(active))
 			return
 		}
@@ -297,8 +359,8 @@ func (m *Mixer) selectVoices() {
 	}
 }
 func (m *Mixer) next(v *voice, audible bool) (float32, float32) {
-	rate := m.format.Rate
 	if stream := v.Clip.Stream; stream != nil {
+		rate := v.rate
 		var l, r float32
 		var done bool
 		if s, ok := stream.(*Stream); ok {
@@ -312,17 +374,21 @@ func (m *Mixer) next(v *voice, audible bool) (float32, float32) {
 		return l, r
 	}
 	if !audible {
-		v.advance(rate)
+		v.advance(m.format.Rate)
 		return 0, 0
+	}
+	if v.speed != 1 {
+		return v.cubic(0), v.cubic(1)
 	}
 	return v.sample(0), v.sample(1)
 }
 
 func (v *voice) advance(rate int) {
 	c := v.Clip
-	v.phase += float64(c.Rate) / float64(rate)
+	v.phase += float64(c.Rate) / float64(rate) * v.speed
 	if c.LoopEnd > 0 && v.phase >= float64(c.LoopEnd) {
 		v.phase = float64(c.LoopStart) + math.Mod(v.phase-float64(c.LoopEnd), float64(c.LoopEnd-c.LoopStart))
+		v.looped = true
 	} else if v.phase >= float64(len(c.PCM)/c.Channels) {
 		*v = voice{}
 	}
@@ -341,16 +407,20 @@ func (v *voice) sample(channel int) float32 {
 	return x + (y-x)*float32(v.phase-float64(i))
 }
 
+func (m *Mixer) drain() {
+	for r, w := m.read.Load(), m.write.Load(); r < w; r++ {
+		i := r % Capacity
+		m.apply(&m.queue[i], m.kits[i])
+		m.queue[i], m.kits[i] = a.Command{}, nil
+		m.read.Store(r + 1)
+	}
+}
+
 // Render fills interleaved float PCM. Virtual loops keep their sample
 // clock while bypassing decode, filters and accumulation.
 func (m *Mixer) Render(dst []float32) {
 	clear(dst)
-	for r, w := m.read.Load(), m.write.Load(); r < w; r++ {
-		i := r % Capacity
-		m.apply(m.queue[i])
-		m.queue[i] = a.Command{}
-		m.read.Store(r + 1)
-	}
+	m.drain()
 	if m.paused {
 		return
 	}

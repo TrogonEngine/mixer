@@ -41,9 +41,29 @@ func NewSpatial(rate, limit int, mode string) (*Mixer, error) {
 		return nil, fmt.Errorf("invalid spatial mixer configuration")
 	}
 	m := New(a.Format{Rate: rate, Channels: n}, limit)
-	m.paths = new([MaxVoices]spatialPath)
-	for i := range m.paths {
-		p := &m.paths[i]
+	m.mode = mode
+	// Reverb comes from every pair of speakers, never the centre or the LFE.
+	switch mode {
+	case "quad":
+		m.speakers = [][2]uint8{{0, 1}, {2, 3}}
+	case "5.1":
+		m.speakers = [][2]uint8{{0, 1}, {4, 5}}
+	case "7.1":
+		m.speakers = [][2]uint8{{0, 1}, {4, 5}, {6, 7}}
+	case "7.1.4":
+		m.speakers = [][2]uint8{{0, 1}, {4, 5}, {6, 7}, {8, 9}, {10, 11}}
+	}
+	if m.paths, err = newPaths(rate, mode); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func newPaths(rate int, mode string) (*[MaxVoices]spatialPath, error) {
+	paths := new([MaxVoices]spatialPath)
+	for i := range paths {
+		p := &paths[i]
+		var err error
 		switch mode {
 		case "", "stereo":
 			p.renderer = &audio3d.Stereo{}
@@ -65,7 +85,7 @@ func NewSpatial(rate, limit int, mode string) (*Mixer, error) {
 			p.decay = t.TailFrames()
 		}
 	}
-	return m, nil
+	return paths, nil
 }
 
 type spatialPath struct {
@@ -95,19 +115,25 @@ const blockFrames = 128
 
 type mixScratch struct {
 	mono  [blockFrames]float32
-	music [blockFrames * 32]float32
 	duck  [blockFrames]bool
+	buses [a.Buses][blockFrames * 32]float32 // only those split from the mix
+	peaks [a.Buses][blockFrames]float32      // only those keying a compressor
 }
 
 // Sum each voice in contiguous blocks. The music and voice buses stay
-// separate until ducking has been evaluated for every individual frame.
+// separate until ducking has been evaluated for every individual frame, and
+// so does a bus with effects.
 func (m *Mixer) renderBlock(dst []float32) {
 	ch := m.format.Channels
 	n := len(dst) / ch
 	scratch := &m.scratch
-	music, duck := scratch.music[:len(dst)], scratch.duck[:n]
-	clear(music)
+	music, duck := scratch.buses[a.Music][:len(dst)], scratch.duck[:n]
 	clear(duck)
+	for i := a.Music; i < a.Buses; i++ {
+		if m.strips[i].split {
+			clear(scratch.buses[i][:len(dst)])
+		}
+	}
 	for i := range m.voices {
 		v := &m.voices[i]
 		var p *spatialPath
@@ -123,11 +149,15 @@ func (m *Mixer) renderBlock(dst []float32) {
 			clear(scratch.mono[:n])
 		}
 		out := dst
-		if bus == a.Music {
-			out = music
+		if m.strips[bus].split {
+			out = scratch.buses[bus][:len(dst)]
 		}
 		last := 0
 		for j := 0; j < n && v.Clip != nil; j++ {
+			if v.swellStep != 0 && v.faded() {
+				*v = voice{}
+				break
+			}
 			if v.active {
 				v.envelope = min(1, v.envelope+m.fade)
 			} else {
@@ -153,17 +183,20 @@ func (m *Mixer) renderBlock(dst []float32) {
 			if !finiteSample(r) {
 				r = 0
 			}
+			if v.sendLevel > 0 || v.send > 0 {
+				m.feed(v, j, l, r)
+			}
 			if v.filtered {
 				v.filter[0] += m.alpha * (l - v.filter[0])
 				v.filter[1] += m.alpha * (r - v.filter[1])
 				l, r = v.filter[0], v.filter[1]
 			}
 			if p != nil {
-				scratch.mono[j] = (.5*l + .5*r) * v.envelope
+				scratch.mono[j] = (.5*l + .5*r) * v.envelope * float32(v.swell)
 				last = j + 1
 			} else {
-				l *= v.left * v.envelope
-				r *= v.right * v.envelope
+				l *= v.left * v.envelope * float32(v.swell)
+				r *= v.right * v.envelope * float32(v.swell)
 				if ch == 1 {
 					out[j] += (l + r) * .5
 				} else {
@@ -195,6 +228,25 @@ func (m *Mixer) renderBlock(dst []float32) {
 			}
 		}
 	}
+	m.isolate(len(dst))
+	for i := a.Music; i < a.Buses; i++ {
+		b := &m.strips[i]
+		if !b.busy {
+			continue
+		}
+		x := scratch.buses[i][:len(dst)]
+		b.run(x, ch, &scratch.peaks)
+		if i != a.Music {
+			for j, v := range x {
+				dst[j] += v
+			}
+		}
+	}
+	for _, r := range m.reverbs {
+		if r != nil {
+			r.process(dst, ch, m.speakers, m.alpha)
+		}
+	}
 	for j, speaking := range duck {
 		if speaking {
 			m.duck = .501187
@@ -203,8 +255,17 @@ func (m *Mixer) renderBlock(dst []float32) {
 		}
 		for k := range ch {
 			i := j*ch + k
-			dst[i] = limit((dst[i] + music[i]*m.duck) * m.gains[a.Master])
+			dst[i] = (dst[i] + music[i]*m.duck) * m.gains[a.Master]
 		}
+	}
+	if master := &m.strips[a.Master]; master.busy {
+		for i, x := range dst {
+			dst[i] = tame(x)
+		}
+		master.run(dst, ch, &scratch.peaks)
+	}
+	for i, x := range dst {
+		dst[i] = limit(x)
 	}
 	m.frames += uint64(n)
 }
