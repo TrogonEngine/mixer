@@ -2,7 +2,7 @@
 
 package gogpu
 
-import "github.com/gogpu/audio"
+import "github.com/trogonengine/audio"
 
 // New selects the native AAudio driver without opening a device.
 func New() *Device {

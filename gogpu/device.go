@@ -7,7 +7,7 @@ import (
 	"errors"
 	"sync/atomic"
 
-	"github.com/gogpu/audio"
+	"github.com/trogonengine/audio"
 
 	a "github.com/trogonengine/core/contracts/audio"
 )

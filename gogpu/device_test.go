@@ -9,7 +9,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/gogpu/audio"
+	"github.com/trogonengine/audio"
 
 	a "github.com/trogonengine/core/contracts/audio"
 )
