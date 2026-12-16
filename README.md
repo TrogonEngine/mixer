@@ -2,7 +2,7 @@
 
 Mix game audio from PCM clips and Ogg Vorbis streams, with voice limits, buses, music ducking, room occlusion, effects and reverb. [Audio3D](https://github.com/TrogonEngine/audio3d) places the sounds in space.
 
-[Guide](https://trogonengine.github.io/guide/#mixer) · [All modules](https://trogonengine.github.io/#modules) · [Changelog](CHANGELOG.md)
+[Documentation](https://trogonengine.github.io/docs/mixer/) · [All modules](https://trogonengine.github.io/docs/#modules) · [Changelog](CHANGELOG.md)
 
 ## Install
 
