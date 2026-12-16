@@ -16,9 +16,9 @@ const (
 
 // spread keeps the delays of the network apart from each other, around a mean
 // that comes from the room size.
-var spread = [taps]float64{.62, .70, .79, .89, 1.00, 1.12, 1.26, 1.42}
+func spread() [taps]float64 { return [taps]float64{.62, .70, .79, .89, 1.00, 1.12, 1.26, 1.42} }
 
-var diffusion = [diffusers]float64{.0017, .0037, .0061}
+func diffusion() [diffusers]float64 { return [diffusers]float64{.0017, .0037, .0061} }
 
 const diffuse = .5
 
@@ -65,9 +65,9 @@ type reverb struct {
 func newReverb(rate int) *reverb {
 	r := &reverb{}
 	pow2 := func(seconds float64) int { return 1 << bits.Len(uint(seconds*float64(rate))+128) }
-	r.ring = make([]frame, pow2(meanPath(60)*spread[taps-1]))
+	r.ring = make([]frame, pow2(meanPath(60)*spread()[taps-1]))
 	r.pre = make([][2]float32, pow2(.25))
-	for i, d := range diffusion {
+	for i, d := range diffusion() {
 		r.smear[i] = make([][2]float32, pow2(d))
 	}
 	return r
@@ -104,7 +104,7 @@ func (r *reverb) set(w a.Reverb, rate int) {
 	}
 	r.want, r.rate = w, rate
 	r.block = math.Exp(-2 * math.Pi * 20 / float64(rate))
-	for i, d := range diffusion {
+	for i, d := range diffusion() {
 		r.smears[i] = max(1, min(int(d*float64(rate)), len(r.smear[i])-1))
 	}
 	frames := rate / 20
@@ -146,7 +146,7 @@ func (r *reverb) resize(frames int) {
 	last, mean := 1, 0.
 	// 5 kHz is where Damping is defined. A slower device takes its highest band.
 	cos := math.Cos(2 * math.Pi * min(5000/rate, .45))
-	for i, s := range spread {
+	for i, s := range spread() {
 		d := max(last+1, int(meanPath(w.Size)*s*rate))
 		for !prime(d) {
 			d++
@@ -211,19 +211,20 @@ func hadamard(x *frame) {
 	x[4], x[5], x[6], x[7] = s*(b0-b4), s*(b1-b5), s*(b2-b6), s*(b3-b7)
 }
 
-// The matrix output route[i], with the sign turn[i], enters line i. The plain
-// matrix would return part of each line to itself, always with the same sign,
-// and one speaker would end up 3 dB louder than the other.
-var (
-	route = [taps]int{5, 2, 7, 0, 3, 6, 1, 4}
-	turn  = [taps]float32{1, -1, 1, 1, -1, 1, -1, -1}
-)
+// routes returns the order and the signs in which the matrix feeds the lines:
+// output route[i], with the sign turn[i], enters line i. The plain matrix
+// would return part of each line to itself, always with the same sign, and
+// one speaker would end up 3 dB louder than the other.
+func routes() (route [taps]int, turn [taps]float32) {
+	return [taps]int{5, 2, 7, 0, 3, 6, 1, 4}, [taps]float32{1, -1, 1, 1, -1, 1, -1, -1}
+}
 
-// Each output of the matrix is a different mix of all the lines, which makes
-// any two of them uncorrelated. The numbers of a pair differ in at least two
-// bits so that a sound sent to one side also comes back on both. The highest
+// tailPairs returns the two lines that each pair of speakers hears. Each
+// output of the matrix is a different mix of all the lines, which makes any
+// two of them uncorrelated. The numbers of a pair differ in at least two bits
+// so that a sound sent to one side also comes back on both. The highest
 // speakers have to share with the lower ones across the room.
-var tails = [5][2]int{{1, 2}, {0, 5}, {3, 4}, {6, 0}, {7, 1}}
+func tailPairs() [5][2]int { return [5][2]int{{1, 2}, {0, 5}, {3, 4}, {6, 0}, {7, 1}} }
 
 // process adds the room to dst and clears its sends. speakers lists the
 // left and right channels of each pair in the layout.
@@ -231,6 +232,8 @@ func (r *reverb) process(dst []float32, ch int, speakers [][2]uint8, alpha float
 	if !r.awake && !r.fed {
 		return
 	}
+	route, turn := routes()
+	tails := tailPairs()
 	n := len(dst) / ch
 	share := 1 / math.Sqrt(float64(len(speakers)))
 	mask, preMask := len(r.ring)-1, len(r.pre)-1
