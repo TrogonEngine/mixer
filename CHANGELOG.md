@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.0-alpha.4 - 2026-12-16
+
+### Breaking changes
+
+- refactor!: use the trogonengine module paths instead of replace ([#4](https://github.com/TrogonEngine/mixer/pull/4))
+
+### Added
+
+- feat: add bus effects, room reverb, speed and fades ([#6](https://github.com/TrogonEngine/mixer/pull/6))
+
+[Full comparison](https://github.com/TrogonEngine/mixer/compare/v0.1.0-alpha.3...v0.1.0-alpha.4)
+
 ## v0.1.0-alpha.3 - 2026-12-14
 
 ### Changed
