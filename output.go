@@ -2,6 +2,7 @@ package mixer
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -25,6 +26,7 @@ type Output struct {
 	starts    atomic.Uint64
 	failures  atomic.Uint64
 	losses    atomic.Uint64
+	rate      atomic.Int64 // wanted device rate, zero for the mixer's own
 }
 
 // OutputStats counts frames handed to the device separately from frames
@@ -48,6 +50,17 @@ func (o *Output) SetSuspended(suspended bool) {
 	if (o.lifecycle.Load()&1 != 0) != suspended {
 		o.lifecycle.Add(1)
 	}
+}
+
+// SetRate asks for another device rate. The service task closes the device,
+// moves the mixer and starts again; playback resumes where it was. It may be
+// called from any goroutine.
+func (o *Output) SetRate(rate int) error {
+	if rate < 8000 || rate > 384000 {
+		return fmt.Errorf("mixer: invalid rate %d", rate)
+	}
+	o.rate.Store(int64(rate))
+	return nil
 }
 
 func (o *Output) Run(ctx context.Context) error {
@@ -88,6 +101,17 @@ func (o *Output) poll(now time.Time) {
 	}
 	if state&1 != 0 {
 		return
+	}
+	if rate := int(o.rate.Load()); rate != 0 && rate != o.Mixer.format.Rate {
+		if o.online {
+			o.close()
+		} else if !last.IsZero() {
+			o.advance(now.Sub(last))
+		}
+		last = now
+		// SetRate checked the rate, so this cannot fail.
+		_ = o.Mixer.SetRate(rate)
+		o.silence, o.fraction, o.retry = nil, 0, now
 	}
 	if o.online {
 		if !o.Device.Lost() {
