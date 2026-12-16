@@ -8,7 +8,7 @@ require (
 	github.com/jfreymuth/oggvorbis v1.0.6
 	github.com/trogonengine/audio v0.1.1-0.20261215015809-de044d08afac
 	github.com/trogonengine/audio3d v0.0.0-20261212181327-a01e734bf0cc
-	github.com/trogonengine/core v0.0.0-20261213010916-26ec47ad9a0d
+	github.com/trogonengine/core v0.1.0-alpha.2.0.20261216015418-32c0a5715f66
 )
 
 require (
