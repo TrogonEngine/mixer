@@ -271,7 +271,7 @@ func TestDampingPoleIsBounded(t *testing.T) {
 		cos := math.Cos(2 * math.Pi * min(5000/float64(rate), .45))
 		for _, size := range []float32{1, 2, 7.3, 60} {
 			for _, decay := range []float32{.1, .7, 4.5, 20} {
-				for _, s := range spread {
+				for _, s := range spread() {
 					pass := -60 * meanPath(size) * s / float64(decay)
 					bare := damping(pass, 0, cos, rate)
 					for _, share := range shares {
