@@ -1,8 +1,26 @@
 # Trogon Mixer
 
-Mix game audio from PCM clips and Ogg Vorbis streams. The mixer handles voice limits, bus levels, music ducking, room occlusion, bus effects and reverb. [Audio3D](https://github.com/TrogonEngine/audio3d) handles spatial processing.
+Mix game audio from PCM clips and Ogg Vorbis streams, with voice limits, buses, music ducking, room occlusion, effects and reverb. [Audio3D](https://github.com/TrogonEngine/audio3d) places the sounds in space.
 
-Use `github.com/trogonengine/mixer` with the commands in `github.com/trogonengine/core/contracts/audio`. Create a mixer with `mixer.New(format, voiceLimit)`. Submit commands from one producer and call `Render` from one audio callback.
+[Guide](https://trogonengine.github.io/guide/#mixer) · [All modules](https://trogonengine.github.io/#modules) · [Changelog](CHANGELOG.md)
+
+## Install
+
+```sh
+go get github.com/trogonengine/mixer@latest
+```
+
+Needs Go 1.27 or later.
+
+## Use it
+
+Create a mixer with `mixer.New(format, voiceLimit)`. Send it the commands of `github.com/trogonengine/core/contracts/audio` from one goroutine, and call `Render` from one audio callback.
+
+## Playback
+
+For deterministic playback, pass `m.Render` to `null.Device.Start` and advance the device by an exact number of frames. See [the offline loop test](null/device_test.go).
+
+For native playback, use `mixer.Output` with `gogpu.New()` from the `gogpu` subpackage. `Output.SetRate` moves a running game to another device rate. Voices, filters, compressors and limiters carry on; echoes and reverb tails in flight are lost, and on headphones the far ear drops out for under a millisecond.
 
 ## Effects
 
@@ -31,20 +49,16 @@ m.Submit(audio.Command{Kind: audio.SetReverb, Room: 2, Reverb: audio.Cave})
 
 Without these commands and fields the output is bit for bit that of a mixer without effects. A command takes effect at the next `Render`; beyond that, the size of the callbacks changes the output only through voice stealing and the panning of moving sounds.
 
-## Playback
-
-For deterministic playback, pass `m.Render` to `null.Device.Start` and advance the device by an exact number of frames. See [the offline loop test](null/device_test.go).
-
-For native playback, use `mixer.Output` with `gogpu.New()` from the `gogpu` subpackage. `Output.SetRate` moves a running game to another device rate. Voices, filters, compressors and limiters carry on; echoes and reverb tails in flight are lost, and on headphones the far ear drops out for under a millisecond.
-
-Run the suite without a sound device.
+## Test
 
 ```sh
 GOWORK=off CGO_ENABLED=0 go test ./...
 ```
 
-## Releases
+The tests need no sound device.
 
-This module has its own [version](VERSION). A release tag must match that file. The [SDK](https://github.com/TrogonEngine/trogon) tests compatible updates before adopting them. Use the exact version selected in the SDK's go.mod to reproduce a game build.
+## Releases and license
 
-[Changelog](CHANGELOG.md) · [Release policy](https://github.com/TrogonEngine/trogon/blob/main/docs/versions.md)
+Trogon is before 1.0, so a release can change an API or a file format in place. Each module has its own [version](VERSION) and tag. The [SDK](https://github.com/TrogonEngine/trogon) tests updates before it adopts them. See the [release policy](https://github.com/TrogonEngine/trogon/blob/main/docs/versions.md).
+
+No license has been chosen for this module yet.
