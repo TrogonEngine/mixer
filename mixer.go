@@ -136,12 +136,15 @@ func (m *Mixer) apply(c *a.Command, k *kit) {
 	s := &c.Sound
 	if c.Kind == a.Play || c.Kind == a.Move || c.Kind == a.Listener {
 		p := s.Pose.Position
-		if !finiteSample(s.Pose.Yaw) || !finiteSample(p[0]) || !finiteSample(p[1]) || !finiteSample(p[2]) || !finiteSample(s.Gain) || !finiteSample(s.Near) || !finiteSample(s.Far) {
+		if !finiteSample(s.Pose.Yaw) || !finiteSample(p[0]) || !finiteSample(p[1]) || !finiteSample(p[2]) {
 			m.dropped.Add(1)
 			return
 		}
 	}
-	if c.Kind <= a.Move && (!finiteSample(s.FadeIn) || !finiteSample(s.FadeOut) || !finiteSample(s.Send) || !finiteSample(s.Speed) || s.Speed < 0) {
+	// Commands may reuse a Sound. Check only fields read by this kind.
+	if (c.Kind == a.Play || c.Kind == a.Move) && (!finiteSample(s.Gain) || !finiteSample(s.Send) || !finiteSample(s.Speed) || s.Speed < 0) ||
+		c.Kind == a.Play && (!finiteSample(s.Near) || !finiteSample(s.Far) || !finiteSample(s.FadeIn)) ||
+		(c.Kind == a.Play || c.Kind == a.Stop) && !finiteSample(s.FadeOut) {
 		m.dropped.Add(1)
 		return
 	}
