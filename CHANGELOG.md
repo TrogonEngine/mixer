@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.0-alpha.6 - 2026-12-19
+
+### Changed
+
+- Validate audio parameters used by each command ([#14](https://github.com/TrogonEngine/mixer/pull/14))
+- Connect Trogon Mixer to the GitHub Pages guides ([#12](https://github.com/TrogonEngine/mixer/pull/12))
+
+[Full comparison](https://github.com/TrogonEngine/mixer/compare/v0.1.0-alpha.5...v0.1.0-alpha.6)
+
 ## v0.1.0-alpha.5 - 2026-12-16
 
 ### Fixed
