@@ -1,4 +1,4 @@
-//go:build windows || (android && arm64) || (((linux && !android) || darwin || (freebsd && gogpu_pulse)) && (amd64 || arm64))
+//go:build windows || (android && arm64) || (((linux && !android) || darwin || (freebsd && gogpu_pulse)) && (amd64 || arm64)) || (js && wasm)
 
 package gogpu
 
@@ -194,5 +194,79 @@ func TestNoFabricatedUnderruns(t *testing.T) {
 		if n, measured := d.Underruns(); measured || n != 0 {
 			t.Fatal("unmetered after close", n, measured)
 		}
+	}
+}
+
+func TestLatency(t *testing.T) {
+	f := new(fake)
+	d := &Device{newDriver: func() driver { return f }}
+	format := a.Format{Rate: 48000, Channels: 2}
+	for _, ms := range []int{-1, 1001} {
+		if d.SetLatency(ms) == nil {
+			t.Fatal("accepted latency", ms)
+		}
+	}
+	for _, tc := range []struct{ set, want int }{{0, DefaultLatency}, {20, 20}, {0, DefaultLatency}} {
+		if err := d.SetLatency(tc.set); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Start(format, func([]float32) {}); err != nil {
+			t.Fatal(err)
+		}
+		if f.ms != tc.want || d.Latency() != tc.want {
+			t.Fatalf("asked for %d ms, want %d", f.ms, tc.want)
+		}
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	web := &Device{newDriver: func() driver { return f }, fallback: WebLatency}
+	if err := web.Start(format, func([]float32) {}); err != nil || f.ms != WebLatency {
+		t.Fatal("web default", f.ms, err)
+	}
+}
+
+// suspended is a driver the browser holds until a gesture.
+type suspended struct {
+	fake
+	held   bool
+	starts int
+}
+
+func (s *suspended) Start() error    { s.starts++; s.held = s.starts == 1; return s.fake.Start() }
+func (s *suspended) Suspended() bool { return s.held }
+
+func TestWaitForGesture(t *testing.T) {
+	s := new(suspended)
+	opened := 0
+	gesture := false
+	d := &Device{newDriver: func() driver { opened++; return s }, allowed: func() bool { return gesture }}
+	format := a.Format{Rate: 48000, Channels: 2}
+	d.Resume() // before any stream
+	if err := d.Start(format, func([]float32) {}); !errors.Is(err, ErrGesture) || opened != 0 || !d.Lost() {
+		t.Fatal("opened a context before a gesture", err, opened)
+	}
+	if n, measured := d.Underruns(); n != 0 || measured {
+		t.Fatal(n, measured)
+	}
+	gesture = true
+	if err := d.Start(format, func([]float32) {}); err != nil || opened != 1 || d.Lost() {
+		t.Fatal(err, opened)
+	}
+	d.Resume()
+	if s.starts != 2 || s.held {
+		t.Fatal("resume", s.starts)
+	}
+	d.Resume() // playing: nothing to do
+	if s.starts != 2 {
+		t.Fatal("restarted a playing stream", s.starts)
+	}
+	native := &Device{newDriver: func() driver { return new(fake) }}
+	if err := native.Start(format, func([]float32) {}); err != nil {
+		t.Fatal(err)
+	}
+	native.Resume()
+	if err := errors.Join(d.Close(), native.Close()); err != nil {
+		t.Fatal(err)
 	}
 }

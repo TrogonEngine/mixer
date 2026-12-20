@@ -2,6 +2,8 @@ package mixer
 
 import (
 	"context"
+	"encoding/binary"
+	"hash/fnv"
 	"io"
 	"math"
 	"testing"
@@ -155,5 +157,81 @@ func TestMixerCountStreamStarvations(t *testing.T) {
 	m.Render(dst[:])
 	if m.Starvations() != 2 || m.voices[0].Clip != nil {
 		t.Fatal("count changed after EOF")
+	}
+}
+
+// steady is a Stream outside the mixer package's own type.
+type steady struct{ left, right float32 }
+
+func (c *steady) Next(int) (float32, float32, bool) { return c.left, c.right, false }
+
+// streamScene plays native streams at several rates, one of them starving
+// halfway, beside foreign streams.
+func streamScene(tb testing.TB, voices int) (*Mixer, []*Stream) {
+	tb.Helper()
+	m := New(a.Format{Rate: 48000, Channels: 2}, voices)
+	streams := make([]*Stream, 0, voices)
+	for i := range voices {
+		if i%4 == 3 {
+			m.Submit(play(uint32(i), a.Music, &a.Clip{Stream: &steady{.01 * float32(i%5), -.01}}))
+			continue
+		}
+		s, err := NewStream(a.Format{Rate: []int{48000, 44100, 32000}[i%3], Channels: 1 + i%2})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		for j := range s.data {
+			s.data[j] = float32(math.Sin(float64(j*(i+1)) * .001))
+		}
+		s.write.Store(uint64(len(s.data) / s.format.Channels))
+		streams = append(streams, s)
+		c := play(uint32(i), a.Music, &a.Clip{Stream: s})
+		c.Sound.Gain, c.Sound.Speed = .05, []float32{1, 1.5, .75}[i%3]
+		m.Submit(c)
+	}
+	return m, streams
+}
+
+func BenchmarkRenderStreams(b *testing.B) {
+	m, streams := streamScene(b, 32)
+	block := make([]float32, 2*128)
+	b.ReportAllocs()
+	for b.Loop() {
+		for _, s := range streams {
+			if s.write.Load()-s.read.Load() < 4096 {
+				s.write.Add(uint64(len(s.data)/s.format.Channels) / 2)
+			}
+		}
+		m.Render(block)
+	}
+}
+
+// TestStreamOutputHash pins the output of native and foreign streams,
+// including a starvation, a fade back in and the end of a stream.
+func TestStreamOutputHash(t *testing.T) {
+	m, streams := streamScene(t, 12)
+	short := streams[1]
+	short.write.Store(short.read.Load() + 3000)
+	h := fnv.New64a()
+	var word [4]byte
+	block := make([]float32, 2*480)
+	for i := range 300 {
+		if i == 100 {
+			short.write.Add(20000)
+		}
+		if i == 200 {
+			short.done.Store(true)
+		}
+		m.Render(block[:2*(97+i%7*61)])
+		for _, v := range block[:2*(97+i%7*61)] {
+			binary.LittleEndian.PutUint32(word[:], math.Float32bits(v))
+			h.Write(word[:])
+		}
+	}
+	if fused() {
+		t.Skip("the hash was recorded without fused multiply-add")
+	}
+	if got, want := h.Sum64(), uint64(0x9f6d83fee5ad7573); got != want {
+		t.Fatalf("stream output hash %#x, want %#x (gaps %d)", got, want, m.Starvations())
 	}
 }

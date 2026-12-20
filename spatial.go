@@ -152,11 +152,22 @@ func (m *Mixer) renderBlock(dst []float32) {
 		if m.strips[bus].split {
 			out = scratch.buses[bus][:len(dst)]
 		}
+		// A native stream takes its cursors once for the whole block.
+		native := v.native
+		if native != nil {
+			native.begin()
+		}
+		gliding := v.pitch.left > 0
 		last := 0
 		for j := 0; j < n && v.Clip != nil; j++ {
 			if v.swellStep != 0 && v.faded() {
 				*v = voice{}
 				break
+			}
+			if gliding {
+				v.pitch.next()
+				v.retune(m.format.Rate)
+				gliding = v.pitch.left > 0
 			}
 			if v.active {
 				v.envelope = min(1, v.envelope+m.fade)
@@ -210,6 +221,9 @@ func (m *Mixer) renderBlock(dst []float32) {
 			if v.Clip.Stream == nil {
 				v.advance(m.format.Rate)
 			}
+		}
+		if native != nil {
+			native.commit()
 		}
 		if p != nil {
 			if last > 0 {
