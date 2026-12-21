@@ -4,8 +4,8 @@ github.com/trogonengine/audio v0.1.1-0.20261215015809-de044d08afac h1:vsyad7+FyT
 github.com/trogonengine/audio v0.1.1-0.20261215015809-de044d08afac/go.mod h1:sJqzMmIWmJ9eNmAt5ysmgY0QRyAygGyRL0FSTDu3DPI=
 github.com/trogonengine/audio3d v0.0.0-20261212181327-a01e734bf0cc h1:/6MMSZrcanm6LrtNrFtSqLiX5ZtTtc3SJOCLqTl+SOc=
 github.com/trogonengine/audio3d v0.0.0-20261212181327-a01e734bf0cc/go.mod h1:Bluvw94/fH/NlTm76jbwhpLZkTZVH6Jx3VMpt77lwcE=
-github.com/trogonengine/core v0.1.0-alpha.2.0.20261216015418-32c0a5715f66 h1:du5ktS9o+k63KV6YUhs/tq9qkHD4rRs+YBSzxfBW2Lw=
-github.com/trogonengine/core v0.1.0-alpha.2.0.20261216015418-32c0a5715f66/go.mod h1:Xgz3teBFtGNYmsa78iYSgMdW5IkV7LLkfNw5L4nKEBY=
+github.com/trogonengine/core v0.1.0-alpha.5.0.20261220171233-0d378c8423c3 h1:0PlEjKoCXSAfnAKpxCOS6HQ7Pz2bVhQdRqnzT4+NosE=
+github.com/trogonengine/core v0.1.0-alpha.5.0.20261220171233-0d378c8423c3/go.mod h1:Xgz3teBFtGNYmsa78iYSgMdW5IkV7LLkfNw5L4nKEBY=
 github.com/trogonengine/goffi v0.6.9-0.20261215015804-0008ff855f52 h1:URe3aXv43SZAIFoiXyU/Uf7Age4BpAE5ZMI7r7NT9fM=
 github.com/trogonengine/goffi v0.6.9-0.20261215015804-0008ff855f52/go.mod h1:AsD9egBMHyxyw3kzhBr1BKsmd+fgwitZ7tapj+pN/UM=
 golang.org/x/sys v0.47.0 h1:o7XGOvZQCADBQQ4Y7VNq2dRWQR7JmOUW8Kxx4ZsNgWs=

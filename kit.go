@@ -93,6 +93,7 @@ func (m *Mixer) SetRate(rate int) error {
 	for i := range m.voices {
 		v := &m.voices[i]
 		v.swellStep *= float64(old) / float64(rate)
+		v.pitch.stretch(float64(rate) / float64(old))
 		v.send = 0 // the rooms are empty, so each sound fades into its own
 	}
 	for i := range m.strips {

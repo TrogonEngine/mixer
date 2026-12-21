@@ -26,6 +26,10 @@ type Stream struct {
 	phase             float64
 	gain              float32
 	empty             bool
+
+	// The consumer's copy of the cursors, loaded once per render block.
+	cursor, end uint64
+	ended       bool
 }
 
 func NewStream(f a.Format) (*Stream, error) {
@@ -98,15 +102,29 @@ func (s *Stream) Run(ctx context.Context, decode Decode) error {
 }
 
 func (s *Stream) Next(rate int) (float32, float32, bool) {
-	return s.next(rate, nil)
+	s.begin()
+	l, r, done := s.next(rate, nil)
+	s.commit()
+	return l, r, done
 }
 
+// begin loads the shared cursors for a block of reads, and commit publishes
+// the consumer's position after it. The producer's own end is read before
+// its write cursor, so a finished stream has published every frame.
+func (s *Stream) begin() {
+	s.cursor = s.read.Load()
+	s.ended = s.done.Load()
+	s.end = s.write.Load()
+}
+func (s *Stream) commit() { s.read.Store(s.cursor) }
+
 // Attribute a new gap to the consuming mixer once, even when the stream
-// ends or its voice is replaced before the end of the render block.
+// ends or its voice is replaced before the end of the render block. Call
+// it between begin and commit.
 func (s *Stream) next(rate int, mixerGaps *atomic.Uint64) (float32, float32, bool) {
-	r := s.read.Load()
-	done := s.done.Load()
-	available := s.write.Load() - r
+	r := s.cursor
+	done := s.ended
+	available := s.end - r
 	if available == 0 {
 		if !done && !s.empty {
 			s.gaps.Add(1)
@@ -133,6 +151,6 @@ func (s *Stream) next(rate int, mixerGaps *atomic.Uint64) (float32, float32, boo
 	s.phase += float64(s.format.Rate) / float64(rate)
 	step := uint64(s.phase)
 	s.phase -= float64(step)
-	s.read.Store(r + min(step, available))
+	s.cursor = r + min(step, available)
 	return l, h, false
 }

@@ -6,6 +6,7 @@ func (v *voice) setSpeed(speed float32) {
 		speed = 1
 	}
 	v.speed = float64(clamp(speed, 1./16, 16))
+	v.ratio = v.speed * v.pitch.value
 }
 
 // fadeStep is the change per frame of a fade of the given length.

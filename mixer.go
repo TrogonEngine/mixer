@@ -22,8 +22,13 @@ type voice struct {
 	envelope                   float32
 	active, filtered, stopping bool
 
+	native    *Stream // the clip's own Stream, read in blocks
 	speed     float64 // phase steps per frame, relative to the clip's own rate
+	ratio     float64 // speed with the Doppler pitch
 	rate      int     // what a stream is asked for
+	track     motion  // the pose, for a velocity the commands leave out
+	pitch     ramp    // the Doppler ratio
+	tuned     bool    // pitch has its first ratio
 	swell     float64 // authored fade, on top of the envelope
 	swellStep float64
 	rank      float32 // level with the fade, for choosing voices
@@ -49,6 +54,9 @@ type Mixer struct {
 	mixed                 atomic.Int32
 	format                a.Format
 	listener              a.Pose
+	heard                 motion // the listener's
+	doppler               a.Doppler
+	now                   uint64 // the tick of the latest command that has one
 	graph                 graph
 	gains                 [a.Buses]float32
 	voices                [MaxVoices]voice
@@ -62,7 +70,7 @@ func New(f a.Format, limit int) *Mixer {
 	if f.Rate < 8000 || f.Rate > 384000 || f.Channels < 1 || f.Channels > 32 || limit < 1 || limit > MaxVoices {
 		panic("invalid mixer configuration")
 	}
-	m := &Mixer{format: f, limit: limit, duck: 1}
+	m := &Mixer{format: f, limit: limit, duck: 1, doppler: a.Doppler{Factor: 1, TickRate: 60}}
 	m.alpha, m.fade = rateConstants(f.Rate)
 	for i := range m.gains {
 		m.gains[i] = 1
@@ -135,8 +143,9 @@ func finiteSample(x float32) bool { return x >= -math.MaxFloat32 && x <= math.Ma
 func (m *Mixer) apply(c *a.Command, k *kit) {
 	s := &c.Sound
 	if c.Kind == a.Play || c.Kind == a.Move || c.Kind == a.Listener {
-		p := s.Pose.Position
-		if !finiteSample(s.Pose.Yaw) || !finiteSample(p[0]) || !finiteSample(p[1]) || !finiteSample(p[2]) {
+		p, u := s.Pose.Position, s.Pose.Velocity
+		if !finiteSample(s.Pose.Yaw) || !finiteSample(p[0]) || !finiteSample(p[1]) || !finiteSample(p[2]) ||
+			!finiteSample(u[0]) || !finiteSample(u[1]) || !finiteSample(u[2]) {
 			m.dropped.Add(1)
 			return
 		}
@@ -148,9 +157,16 @@ func (m *Mixer) apply(c *a.Command, k *kit) {
 		m.dropped.Add(1)
 		return
 	}
+	if c.Tick != 0 {
+		m.now = c.Tick
+	}
 	switch c.Kind {
 	case a.Pause:
 		m.paused = c.Paused
+	case a.SetDoppler:
+		if !m.setDoppler(c.Doppler) {
+			m.dropped.Add(1)
+		}
 	case a.Levels:
 		for _, g := range c.Gains {
 			if !finiteSample(g) {
@@ -181,6 +197,7 @@ func (m *Mixer) apply(c *a.Command, k *kit) {
 			m.transmit()
 		}
 		m.listener = c.Sound.Pose
+		m.heard.follow(c.Sound.Pose, c.Tick, m.teleport())
 	case a.SetChain:
 		m.setChain(c, k)
 	case a.SetReverb:
@@ -209,6 +226,7 @@ func (m *Mixer) apply(c *a.Command, k *kit) {
 			if c.Kind == a.Move {
 				if c.Sound.Pose.Room < rooms {
 					v.Pose = c.Sound.Pose
+					v.track.follow(c.Sound.Pose, c.Tick, m.teleport())
 					v.Gain = c.Sound.Gain
 					v.Send = c.Sound.Send
 					v.setSpeed(c.Sound.Speed)
@@ -249,6 +267,9 @@ func (m *Mixer) apply(c *a.Command, k *kit) {
 			p.tail = 0
 		}
 		*free = voice{id: c.ID, Sound: c.Sound, swell: 1}
+		free.native, _ = c.Sound.Clip.Stream.(*Stream)
+		free.track.reset(c.Sound.Pose, c.Tick)
+		free.pitch = ramp{value: 1, target: 1}
 		free.setSpeed(c.Sound.Speed)
 		if in := c.Sound.FadeIn; in > 0 {
 			free.swell, free.swellStep = 0, m.fadeStep(in)
@@ -295,6 +316,10 @@ func (m *Mixer) spatial(v *voice, sin, cos float64) {
 	v.left = gain * min(1, 1-pan)
 	v.right = gain * min(1, 1+pan)
 }
+
+// teleport is the fastest derived motion, in metres per tick.
+func (m *Mixer) teleport() float64 { return teleport / float64(m.doppler.TickRate) }
+
 func better(x, y *voice) bool {
 	return x.Priority > y.Priority || x.Priority == y.Priority && x.rank > y.rank
 }
@@ -308,10 +333,7 @@ func (m *Mixer) selectVoices() {
 		}
 		m.spatial(v, sin, cos)
 		v.rank = v.level * float32(v.swell)
-		v.rate = m.format.Rate
-		if v.speed != 1 {
-			v.rate = int(math.Round(float64(m.format.Rate) / v.speed))
-		}
+		m.tune(v, m.shift(v))
 		if m.paths != nil && v.Spatial {
 			m.paths[i].aim(m.listener, v, sin, cos)
 		}
@@ -366,7 +388,7 @@ func (m *Mixer) next(v *voice, audible bool) (float32, float32) {
 		rate := v.rate
 		var l, r float32
 		var done bool
-		if s, ok := stream.(*Stream); ok {
+		if s := v.native; s != nil {
 			l, r, done = s.next(rate, &m.gaps)
 		} else {
 			l, r, done = stream.Next(rate)
@@ -380,15 +402,24 @@ func (m *Mixer) next(v *voice, audible bool) (float32, float32) {
 		v.advance(m.format.Rate)
 		return 0, 0
 	}
-	if v.speed != 1 {
-		return v.cubic(0), v.cubic(1)
+	// A mono clip reads the same frame for both sides.
+	if v.ratio != 1 {
+		l := v.cubic(0)
+		if v.Clip.Channels == 1 {
+			return l, l
+		}
+		return l, v.cubic(1)
 	}
-	return v.sample(0), v.sample(1)
+	l := v.sample(0)
+	if v.Clip.Channels == 1 {
+		return l, l
+	}
+	return l, v.sample(1)
 }
 
 func (v *voice) advance(rate int) {
 	c := v.Clip
-	v.phase += float64(c.Rate) / float64(rate) * v.speed
+	v.phase += float64(c.Rate) / float64(rate) * v.ratio
 	if c.LoopEnd > 0 && v.phase >= float64(c.LoopEnd) {
 		v.phase = float64(c.LoopStart) + math.Mod(v.phase-float64(c.LoopEnd), float64(c.LoopEnd-c.LoopStart))
 		v.looped = true
