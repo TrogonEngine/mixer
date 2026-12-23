@@ -316,3 +316,115 @@ func TestReverbLayouts(t *testing.T) {
 		t.Error("no reverb in mono")
 	}
 }
+
+// A steady room rendered in runs gives what it gives frame by frame, and
+// keeps the same state, from sound through its tail to sleep and back.
+func TestReverbRunsMatchFrames(t *testing.T) {
+	if fused() {
+		t.Skip("the compiler may contract the two loops differently")
+	}
+	rnd := rand.New(rand.NewPCG(31, 32))
+	runs, slept := 0, 0
+	for round := range 40 {
+		rate := []int{8000, 22050, 48000}[rnd.IntN(3)]
+		ch := []int{1, 2, 6, 12}[round%4]
+		speakers := [][2]uint8{{0, 1}, {4, 5}, {2, 3}, {6, 7}, {8, 9}}[:max(1, ch/2-1)]
+		if ch == 6 {
+			speakers = speakers[:2]
+		}
+		random := func() a.Reverb {
+			return a.Reverb{Decay: .1 + rnd.Float32()*.5, Size: 1 + rnd.Float32()*rnd.Float32()*59, Damping: rnd.Float32(),
+				PreDelay: max(0, rnd.Float32()*.3-.05), Wet: rnd.Float32() * 2}
+		}
+		p := random()
+		got, want := newRoom(p, rate), newRoom(p, rate)
+		alpha, _ := rateConstants(rate)
+		// Loud, faint enough for denormal squares, denormal, broken, silent.
+		level, left := float32(0), 0
+		for step := range 1500 {
+			if left--; left < 0 {
+				level, left = []float32{.5, 0, 1e-20, 0, 1e-41, 0, 1e6}[rnd.IntN(7)], rnd.IntN(300)
+			}
+			switch rnd.IntN(400) {
+			case 0:
+				p = random()
+				got.set(p, rate)
+				want.set(p, rate)
+			case 1:
+				closed := uint8(rnd.IntN(3))
+				got.transmit(closed, rate)
+				want.transmit(closed, rate)
+			}
+			n := 1 + rnd.IntN(blockFrames)
+			if level != 0 {
+				for i := range 2 * n {
+					got.in[i] = 0
+					if rnd.IntN(4) > 0 {
+						got.in[i] = level * (rnd.Float32() - .5)
+					}
+				}
+				if rnd.IntN(200) == 0 {
+					got.in[rnd.IntN(2*n)] = float32(math.NaN())
+				}
+				want.in, got.fed, want.fed = got.in, true, true
+			}
+			if got.steady(n) {
+				runs++
+			}
+			x, y := make([]float32, n*ch), make([]float32, n*ch)
+			got.process(x, ch, speakers, alpha)
+			if want.awake || want.fed {
+				want.walk(y, ch, speakers, alpha, 1/math.Sqrt(float64(len(speakers))))
+			} else {
+				slept++
+			}
+			for i := range x {
+				if !same(x[i], y[i]) {
+					t.Fatalf("round %d, step %d, sample %d: %g, want %g", round, step, i, x[i], y[i])
+				}
+			}
+			if got.awake != want.awake || got.quiet != want.quiet || got.age != want.age || got.clock != want.clock ||
+				got.low != want.low || got.muffled != want.muffled || got.dc != want.dc || got.in != want.in {
+				t.Fatalf("round %d, step %d: state differs", round, step)
+			}
+		}
+	}
+	if runs < 10000 || slept < 1000 {
+		t.Fatal("too few runs or sleeps", runs, slept)
+	}
+}
+
+// BenchmarkReverb renders a block of a room with sound in it, of a tail, of a
+// room that hears almost nothing, and of a sleeping one.
+func BenchmarkReverb(b *testing.B) {
+	for _, state := range []string{"sound", "tail", "faint", "sleep"} {
+		b.Run(state, func(b *testing.B) {
+			r := newRoom(a.Hall, 48000)
+			noise := rand.New(rand.NewPCG(33, 34))
+			var loud, faint [2 * blockFrames]float32
+			for i := range loud {
+				loud[i] = noise.Float32() - .5
+				faint[i] = loud[i] * 1e-20
+			}
+			dst := make([]float32, 2*blockFrames)
+			i := 0
+			step := func() {
+				switch {
+				case state == "sound" || state == "tail" && i%400 == 0:
+					r.in, r.fed = loud, true
+				case state == "faint":
+					r.in, r.fed = faint, true
+				}
+				i++
+				r.process(dst, 2, front, .1)
+			}
+			for range 1000 {
+				step()
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				step()
+			}
+		})
+	}
+}

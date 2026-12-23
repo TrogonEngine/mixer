@@ -7,7 +7,7 @@ toolchain go1.27.1
 require (
 	github.com/jfreymuth/oggvorbis v1.0.6
 	github.com/trogonengine/audio v0.1.1-0.20261215015809-de044d08afac
-	github.com/trogonengine/audio3d v0.0.0-20261212181327-a01e734bf0cc
+	github.com/trogonengine/audio3d v0.1.2-0.20261223183301-4e0bd23b081e
 	github.com/trogonengine/core v0.1.0-alpha.5.0.20261220171233-0d378c8423c3
 )
 

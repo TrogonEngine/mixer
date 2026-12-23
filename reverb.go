@@ -232,10 +232,20 @@ func (r *reverb) process(dst []float32, ch int, speakers [][2]uint8, alpha float
 	if !r.awake && !r.fed {
 		return
 	}
+	share := 1 / math.Sqrt(float64(len(speakers)))
+	if r.steady(len(dst) / ch) {
+		r.run(dst, ch, speakers, alpha, share)
+	} else {
+		r.walk(dst, ch, speakers, alpha, share)
+	}
+}
+
+// walk is process frame by frame, for a room that wakes, changes or falls
+// asleep.
+func (r *reverb) walk(dst []float32, ch int, speakers [][2]uint8, alpha float32, share float64) {
 	route, turn := routes()
 	tails := tailPairs()
 	n := len(dst) / ch
-	share := 1 / math.Sqrt(float64(len(speakers)))
 	mask, preMask := len(r.ring)-1, len(r.pre)-1
 	for j := range n {
 		in := [2]float32{tame(r.in[2*j]), tame(r.in[2*j+1])}
@@ -250,7 +260,7 @@ func (r *reverb) process(dst []float32, ch int, speakers [][2]uint8, alpha float
 		drive := float32(r.drive.next())
 		for k, x := range in {
 			z := &r.dc[k]
-			y := flush64(float64(x) - z[0] + r.block*z[1])
+			y := flush64(float64(x) - z[0] + float64(r.block*z[1]))
 			z[0], z[1] = float64(x), y
 			in[k] = float32(y) * drive
 		}
@@ -328,7 +338,7 @@ func (r *reverb) process(dst []float32, ch int, speakers [][2]uint8, alpha float
 		r.age = min(r.age+1, len(r.ring)+len(r.pre))
 		if heard || energy > silence {
 			r.quiet = 0
-		} else if r.quiet <= r.to[taps-1]+r.preTo+len(r.smear[diffusers-1]) {
+		} else if r.quiet <= r.patience() {
 			r.quiet++
 		} else if r.left == 0 {
 			r.awake = false
@@ -355,6 +365,120 @@ func (r *reverb) process(dst []float32, ch int, speakers [][2]uint8, alpha float
 		clear(r.in[:])
 		r.fed = false
 	}
+}
+
+// patience is how many quiet frames put the room to sleep. By then a sound
+// has left every line.
+func (r *reverb) patience() int { return r.to[taps-1] + r.preTo + len(r.smear[diffusers-1]) }
+
+// steady reports that nothing glides, that the room stays awake for the next
+// n frames, and that its lines hold nothing from before its last sleep.
+func (r *reverb) steady(n int) bool {
+	return r.awake && r.quiet+n <= r.patience() && r.age >= max(r.to[taps-1], r.preTo, len(r.smear[diffusers-1])) &&
+		r.left == 0 && r.shift.left == 0 && r.drive.left == 0 && r.wet.left == 0 && r.open.left == 0 && r.muffle.left == 0
+}
+
+func lowpass(z, y, damp float32) float32 { return flush(z + damp*(y-z)) }
+
+// run is walk for a steady room, with the same arithmetic. It takes one
+// stage after the other through the whole block, which it keeps in r.in.
+func (r *reverb) run(dst []float32, ch int, speakers [][2]uint8, alpha float32, share float64) {
+	n := len(dst) / ch
+	in, pre, ring := r.in[:2*n], r.pre, r.ring
+	drive := float32(r.drive.value)
+	loud := 0 // frames up to the last one with input
+	x0, y0, x1, y1 := r.dc[0][0], r.dc[0][1], r.dc[1][0], r.dc[1][1]
+	// The conversion of a product, here and in walk, keeps a compiler that
+	// fuses multiply and add from doing so in only one of the two.
+	for j := range n {
+		x := in[2*j:][:2]
+		left, right := tame(x[0]), tame(x[1])
+		if left != 0 || right != 0 {
+			loud = j + 1
+		}
+		y0 = flush64(float64(left) - x0 + float64(r.block*y0))
+		y1 = flush64(float64(right) - x1 + float64(r.block*y1))
+		x0, x1 = float64(left), float64(right)
+		w := &pre[(r.clock+j)&(len(pre)-1)]
+		w[0], w[1] = float32(y0)*drive, float32(y1)*drive
+		z := &pre[(r.clock+j-r.preTo)&(len(pre)-1)]
+		x[0], x[1] = z[0], z[1]
+	}
+	r.dc = [2][2]float64{{x0, y0}, {x1, y1}}
+	for i, s := range r.smear {
+		for j := range n {
+			x := in[2*j:][:2]
+			z := &s[(r.clock+j-r.smears[i])&(len(s)-1)]
+			z0, z1 := z[0], z[1]
+			v0, v1 := flush(x[0]+diffuse*z0), flush(x[1]+diffuse*z1)
+			w := &s[(r.clock+j)&(len(s)-1)]
+			w[0], w[1] = v0, v1
+			x[0], x[1] = z0-diffuse*v0, z1-diffuse*v1
+		}
+	}
+	if loud > 0 {
+		r.quiet = 0
+	}
+	route, turn := routes()
+	tails := tailPairs()
+	gain, damp, to := r.gain, r.damp, r.to
+	for i := range gain {
+		gain[i] *= turn[i]
+		route[i] &= taps - 1 // for the compiler
+	}
+	muffle, level := float32(r.muffle.value), float32(r.wet.value*r.open.value*share)
+	// The filters of the lines stay in registers.
+	l0, l1, l2, l3 := r.low[0], r.low[1], r.low[2], r.low[3]
+	l4, l5, l6, l7 := r.low[4], r.low[5], r.low[6], r.low[7]
+	var x frame
+	for j := range n {
+		clock := r.clock + j
+		l0 = lowpass(l0, ring[(clock-to[0])&(len(ring)-1)][0], damp[0])
+		l1 = lowpass(l1, ring[(clock-to[1])&(len(ring)-1)][1], damp[1])
+		l2 = lowpass(l2, ring[(clock-to[2])&(len(ring)-1)][2], damp[2])
+		l3 = lowpass(l3, ring[(clock-to[3])&(len(ring)-1)][3], damp[3])
+		l4 = lowpass(l4, ring[(clock-to[4])&(len(ring)-1)][4], damp[4])
+		l5 = lowpass(l5, ring[(clock-to[5])&(len(ring)-1)][5], damp[5])
+		l6 = lowpass(l6, ring[(clock-to[6])&(len(ring)-1)][6], damp[6])
+		l7 = lowpass(l7, ring[(clock-to[7])&(len(ring)-1)][7], damp[7])
+		x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7] = l0, l1, l2, l3, l4, l5, l6, l7
+		hadamard(&x)
+		w := &ring[clock&(len(ring)-1)]
+		for i := 0; i < taps; i += 2 {
+			w[i] = gain[i]*x[route[i]] + in[2*j]
+			w[i+1] = gain[i+1]*x[route[i+1]] + in[2*j+1]
+		}
+		if j >= loud {
+			// Squares of a very faint input would be denormal. They are
+			// not needed while there is one.
+			var energy float32
+			for _, y := range w {
+				energy += y * y
+			}
+			if r.quiet++; energy > silence {
+				r.quiet = 0
+			}
+		}
+		if muffle > 0 {
+			for i := range x {
+				r.muffled[i] = flush(r.muffled[i] + alpha*(x[i]-r.muffled[i]))
+				x[i] += muffle * (r.muffled[i] - x[i])
+			}
+		}
+		if ch == 1 {
+			dst[j] += (x[tails[0][0]] + x[tails[0][1]]) * .5 * level
+			continue
+		}
+		for i, pair := range speakers {
+			dst[j*ch+int(pair[0])] += x[tails[i][0]] * level
+			dst[j*ch+int(pair[1])] += x[tails[i][1]] * level
+		}
+	}
+	r.low = frame{l0, l1, l2, l3, l4, l5, l6, l7}
+	r.clock += n
+	r.age = min(r.age+n, len(ring)+len(pre))
+	clear(r.in[:])
+	r.fed = false
 }
 
 func (m *Mixer) setReverb(c *a.Command, k *kit) {
