@@ -221,13 +221,14 @@ func (m *Mixer) renderRun(v *voice, at int, out, mono []float32) int {
 	if v.sendLevel > 0 || v.send > 0 {
 		m.feedRun(v, at, l, r)
 	}
+	still := false
 	if v.filtered {
-		smooth(l, &v.filter[0], m.alpha)
+		still = smooth(l, &v.filter[0], m.alpha)
 		if single {
 			// Both sides have had the same input from the start.
 			v.filter[1] = v.filter[0]
 		} else {
-			smooth(r, &v.filter[1], m.alpha)
+			still = smooth(r, &v.filter[1], m.alpha) && still
 		}
 	}
 	// The envelope of a steady voice is 1.
@@ -235,6 +236,16 @@ func (m *Mixer) renderRun(v *voice, at int, out, mono []float32) int {
 	left, right := v.left*swell, v.right*swell
 	r = r[:len(l)]
 	switch {
+	case still:
+		if mono != nil {
+			x := (.5*l[0] + .5*r[0]) * swell
+			for j := range l {
+				mono[at+j] = x
+			}
+			break
+		}
+		x, y := l[0]*left, r[0]*right
+		addStill(out[at*ch:][:n*ch], x, y, ch)
 	case mono != nil:
 		mono = mono[at:][:len(l)]
 		for j, x := range l {
@@ -273,13 +284,54 @@ func defuse(x []float32) {
 	}
 }
 
-func smooth(x []float32, state *float32, alpha float32) {
+// smooth is the low-pass of a closed door. In silence its state decays to a
+// few times the smallest number there is, and would stay there. Arithmetic on
+// such denormals is over ten times slower, here and in the panners after it, so
+// a silent run ends the decay at zero. still reports a run of one value.
+func smooth(x []float32, state *float32, alpha float32) (still bool) {
 	z := *state
+	if len(x) > 0 && x[0] == 0 && z+alpha*(x[0]-z) == z && silent(x) {
+		if -smallestNormal < z && z < smallestNormal {
+			z, *state = 0, 0
+		}
+		for i := range x {
+			x[i] = z
+		}
+		return true
+	}
 	for i, v := range x {
 		z += alpha * (v - z)
 		x[i] = z
 	}
 	*state = z
+	return false
+}
+
+// smallestNormal is the smallest float32 that is not a denormal.
+const smallestNormal = 0x1p-126
+
+func silent(x []float32) bool {
+	for _, v := range x {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// addStill mixes a voice that has the same value in every frame.
+func addStill(out []float32, x, y float32, ch int) {
+	if ch == 1 {
+		x = (x + y) * .5
+		for i := range out {
+			out[i] += x
+		}
+		return
+	}
+	for i := 0; i+1 < len(out); i += ch {
+		out[i] += x
+		out[i+1] += y
+	}
 }
 
 // feedRun is feed for a run of frames.

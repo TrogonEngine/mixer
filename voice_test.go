@@ -2,6 +2,7 @@ package mixer
 
 import (
 	"math"
+	"math/rand/v2"
 	"testing"
 
 	a "github.com/trogonengine/core/contracts/audio"
@@ -196,5 +197,90 @@ func TestFadeAcrossRateChange(t *testing.T) {
 	m.Render(b)
 	if got := float64(b[len(b)-1]); math.Abs(got-.75*.25) > 1e-4 {
 		t.Fatal("three quarters in at", got)
+	}
+}
+
+// Behind a closed door, sound is filtered as frame by frame. Only the denormals
+// at the end of a decay, far below anything audible, become zero.
+func TestSmoothMatchesFrames(t *testing.T) {
+	r := rand.New(rand.NewPCG(35, 36))
+	stills := 0
+	for _, rate := range []int{8000, 48000, 384000} {
+		alpha, _ := rateConstants(rate)
+		var got, want float32
+		x := make([]float32, blockFrames)
+		level := float32(0)
+		for step := range 20000 {
+			if r.IntN(100) == 0 {
+				level = []float32{0, 0, .5, 1e-40}[r.IntN(4)]
+			}
+			x := x[:r.IntN(blockFrames+1)]
+			for i := range x {
+				x[i] = level * (r.Float32() - .5)
+				if level == 0 && r.IntN(2) == 0 {
+					x[i] = float32(math.Copysign(0, -1))
+				}
+			}
+			y := make([]float32, len(x))
+			for i, v := range x {
+				want += alpha * (v - want)
+				y[i] = want
+			}
+			still := smooth(x, &got, alpha)
+			if still {
+				stills++
+			}
+			for i := range x {
+				if still && (x[i] != 0 || y[i] >= smallestNormal || y[i] <= -smallestNormal) || !still && !same(x[i], y[i]) {
+					t.Fatalf("rate %d, step %d, frame %d: %g, want %g", rate, step, i, x[i], y[i])
+				}
+			}
+			if still {
+				want = 0
+			}
+			if !same(got, want) {
+				t.Fatalf("rate %d, step %d: state %g, want %g", rate, step, got, want)
+			}
+		}
+	}
+	if stills < 10000 {
+		t.Fatal("hardly ever still", stills)
+	}
+}
+
+// BenchmarkClosedDoor renders sixteen voices behind a door, with sound and in
+// a silent stretch of their clips.
+func BenchmarkClosedDoor(b *testing.B) {
+	for _, mode := range []string{"plain", "stereo", "headphones"} {
+		for _, state := range []string{"sound", "silence"} {
+			b.Run(mode+"/"+state, func(b *testing.B) {
+				m := New(stereo, 32)
+				if mode != "plain" {
+					m = spatialMixer(b, mode, 32)
+				}
+				m.Submit(a.Command{Kind: a.Door, From: 0, To: 1, Closed: true})
+				block := make([]float32, 2*480)
+				var sources [16]steady
+				for i := range sources {
+					sources[i] = steady{.3, .3}
+					c := emitter(uint32(i), float32(i%7)-3, 0, -1)
+					c.Sound.Clip, c.Sound.Gain, c.Sound.Pose.Room = &a.Clip{Stream: &sources[i]}, .1, 1
+					m.Submit(c)
+				}
+				for range 20 {
+					m.Render(block)
+				}
+				if state == "silence" {
+					clear(sources[:])
+				}
+				for range 20 {
+					m.Render(block)
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					m.Render(block)
+				}
+			})
+		}
 	}
 }
