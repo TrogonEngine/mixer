@@ -115,6 +115,8 @@ const blockFrames = 128
 
 type mixScratch struct {
 	mono  [blockFrames]float32
+	left  [blockFrames]float32 // the run of one voice
+	right [blockFrames]float32
 	duck  [blockFrames]bool
 	buses [a.Buses][blockFrames * 32]float32 // only those split from the mix
 	peaks [a.Buses][blockFrames]float32      // only those keying a compressor
@@ -160,6 +162,20 @@ func (m *Mixer) renderBlock(dst []float32) {
 		gliding := v.pitch.left > 0
 		last := 0
 		for j := 0; j < n && v.Clip != nil; j++ {
+			if v.steady() {
+				speaks := bus == a.Voice && v.level > 0 // before the voice can end
+				var mono []float32
+				if p != nil {
+					mono = scratch.mono[:n]
+				}
+				if run := m.renderRun(v, j, out, mono); run > 0 {
+					last = j + run
+					for k := j; speaks && k < last; k++ {
+						duck[k] = true
+					}
+				}
+				break
+			}
 			if v.swellStep != 0 && v.faded() {
 				*v = voice{}
 				break
