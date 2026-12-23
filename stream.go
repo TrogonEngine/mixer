@@ -140,17 +140,83 @@ func (s *Stream) next(rate int, mixerGaps *atomic.Uint64) (float32, float32, boo
 	s.empty = false
 	n := s.format.Channels
 	capFrames := uint64(len(s.data) / n)
-	i := int(r%capFrames) * n
-	j := int((r+min(1, available-1))%capFrames) * n
-	sample := func(ch int) float32 {
-		x, y := s.data[i+ch], s.data[j+ch]
-		return x + (y-x)*float32(s.phase)
+	i := r % capFrames
+	j := i
+	if available > 1 {
+		if j++; j == capFrames {
+			j = 0
+		}
 	}
+	x, y, t := s.data[int(i)*n:][:n], s.data[int(j)*n:][:n], float32(s.phase)
 	s.gain = min(1, s.gain+200/float32(rate), (float32(available)-float32(s.phase))*200/float32(s.format.Rate))
-	l, h := sample(0)*s.gain, sample(n-1)*s.gain
+	l, h := x[0]+(y[0]-x[0])*t, x[n-1]+(y[n-1]-x[n-1])*t
+	l *= s.gain
+	h *= s.gain
 	s.phase += float64(s.format.Rate) / float64(rate)
 	step := uint64(s.phase)
 	s.phase -= float64(step)
 	s.cursor = r + min(step, available)
 	return l, h, false
+}
+
+// fill is next for a whole run of frames at one rate. It returns how many
+// it read before the end of the stream.
+func (s *Stream) fill(l, r []float32, rate int, mixerGaps *atomic.Uint64) int {
+	r = r[:len(l)]
+	for j := 0; j < len(l); j++ {
+		if j += s.plenty(l[j:], r[j:], rate); j == len(l) {
+			break
+		}
+		var done bool
+		if l[j], r[j], done = s.next(rate, mixerGaps); done {
+			return j
+		}
+	}
+	return len(l)
+}
+
+// plenty reads frames for as long as the buffer holds more than the fade
+// before a starvation, which then cannot lower the gain. That leaves neither
+// a division nor a modulo for each frame.
+func (s *Stream) plenty(l, r []float32, rate int) int {
+	fade := uint64(s.format.Rate/200) + 3
+	if rate < 1 || s.end-s.cursor < fade {
+		return 0
+	}
+	s.empty = false
+	n := s.format.Channels
+	capFrames := uint64(len(s.data) / n)
+	i := s.cursor % capFrames
+	data, cursor, phase, gain := s.data, s.cursor, s.phase, s.gain
+	rise, pace := 200/float32(rate), float64(s.format.Rate)/float64(rate)
+	r = r[:len(l)]
+	k := 0
+	for ; k < len(l) && s.end-cursor >= fade; k++ {
+		j := i + 1
+		if j == capFrames {
+			j = 0
+		}
+		t := float32(phase)
+		gain = min(1, gain+rise)
+		x, y := data[int(i)*n], data[int(j)*n]
+		v := x + (y-x)*t
+		v *= gain
+		l[k] = v
+		if n == 2 {
+			x, y = data[int(i)*2+1], data[int(j)*2+1]
+			v = x + (y-x)*t
+			v *= gain
+		}
+		r[k] = v
+		phase += pace
+		step := uint64(phase)
+		phase -= float64(step)
+		step = min(step, s.end-cursor)
+		cursor += step
+		if i += step; i >= capFrames {
+			i %= capFrames
+		}
+	}
+	s.cursor, s.phase, s.gain = cursor, phase, gain
+	return k
 }

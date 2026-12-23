@@ -376,3 +376,62 @@ func BenchmarkRender32(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkRenderMix is a busy moment of a game: music in two stems and two
+// voice lines from streams, looping sounds at several rates and pitches, some
+// of them virtual, and effects on every bus.
+func BenchmarkRenderMix(b *testing.B) {
+	for _, mode := range []string{"stereo", "headphones"} {
+		b.Run(mode, func(b *testing.B) {
+			m := spatialMixer(b, mode, 32)
+			for _, c := range everything {
+				m.Submit(c)
+			}
+			var streams []*Stream
+			for i := range 4 {
+				s, err := NewStream(a.Format{Rate: []int{48000, 44100}[i%2], Channels: 2 - i/2})
+				if err != nil {
+					b.Fatal(err)
+				}
+				for j := range s.data {
+					s.data[j] = .5 * float32(math.Sin(float64(j)*.03))
+				}
+				s.write.Store(uint64(len(s.data) / s.format.Channels))
+				streams = append(streams, s)
+				c := play(uint32(i), []a.Bus{a.Music, a.Voice}[i/2], &a.Clip{Stream: s})
+				c.Sound.Gain, c.Sound.Priority, c.Sound.Spatial, c.Sound.Send = .3, 9, i == 3, float32(i/2)*.3
+				m.Submit(c)
+			}
+			noise := rand.New(rand.NewPCG(5, 6))
+			for i := range 44 {
+				clip := &a.Clip{Format: a.Format{Rate: []int{48000, 44100, 22050}[i%3], Channels: 1 + i%5/4}}
+				clip.PCM = make([]float32, 20000*clip.Channels)
+				for j := range clip.PCM {
+					clip.PCM[j] = noise.Float32() - .5
+				}
+				clip.LoopEnd = 20000
+				c := emitter(uint32(100+i), float32(i%7)-3, 0, -1-float32(i%5))
+				c.Sound.Clip, c.Sound.Gain, c.Sound.Bus = clip, .05, []a.Bus{a.SFX, a.SFX, a.SFX, a.UI}[i%4]
+				c.Sound.Spatial, c.Sound.Speed, c.Sound.Send = i%4 != 3, []float32{1, 1, 1.1, .9}[i/3%4], .3*float32(i%2)
+				c.Sound.Pose.Room = uint8(i % 2)
+				m.Submit(c)
+			}
+			block := make([]float32, 480*m.format.Channels)
+			render := func() {
+				for _, s := range streams {
+					if s.write.Load()-s.read.Load() < 4096 {
+						s.write.Add(uint64(len(s.data)/s.format.Channels) / 2)
+					}
+				}
+				m.Render(block)
+			}
+			for range 100 {
+				render()
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				render()
+			}
+		})
+	}
+}
