@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.1.2 - 2026-12-23
+
+### Performance
+
+- perf: render settled reverbs in runs and end silent filters at zero ([#19](https://github.com/TrogonEngine/mixer/pull/19))
+- perf: render settled voices in runs ([#18](https://github.com/TrogonEngine/mixer/pull/18))
+
+### Changed
+
+- chore: ignore build output, caches and local settings ([#20](https://github.com/TrogonEngine/mixer/pull/20))
+
+[Full comparison](https://github.com/TrogonEngine/mixer/compare/v0.1.1...v0.1.2)
+
 ## v0.1.1 - 2026-12-21
 
 ### Fixed
